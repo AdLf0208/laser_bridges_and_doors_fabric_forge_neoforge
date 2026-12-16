@@ -13,21 +13,25 @@
 //! [`runtime`], byte-identical to the retired bundle's `runtime.rs` and tested by `cargo test`
 //! without the game. This module is only the glue between it and the SDK.
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use mod_api::{
-    self, BlockChangedEvent, BlockFace, BlockMetadata, BlockPart, BlockSignalEvent, BlockState,
-    BlockUpdateFlags, Direction, Flow, Hooks, Host, HostBlockStates, HostSide, InteractionResult,
-    IsSignalSourceEvent, LevelHost, LevelRef, LevelTickPostEvent, LevelTicksHost,
-    NeighborChangedEvent, Registrar, RegistrationContext, ServerHost, StateConstraint,
-    StateForPlacementEvent, SupportType, UseItemOnBlockEvent, UsePhase,
+    self, BlockChangedEvent, BlockClick, BlockFace, BlockMetadata, BlockPart, BlockSignalEvent,
+    BlockState, BlockTintSource, BlockUpdateFlags, ConfigKind, ConfigLoadingEvent,
+    ConfigReloadingEvent, ConfigUnloadingEvent, Direction, DispenseMethodEvent, Dispensed, Flow,
+    GameMode, Hand, Hooks, Host, HostBlockStates, HostSide, InteractionResult, IsSignalSourceEvent,
+    LevelHost, LevelRef, LevelTickPostEvent, LevelTicksHost, NeighborChangedEvent,
+    RegisterBlockTintSourcesEvent, RegisterConfigsEvent, Registrar, RegistrationContext,
+    ServerHost, SoundSource, StatType, StateConstraint, StateForPlacementEvent, SupportType,
+    TintLayer, UseItemOnBlockEvent, UsePhase,
 };
 
 pub mod runtime;
 
 use runtime::{
-    Beam, Cell, Clicked, Face, Facing, Front, MAX_LENGTH, Side, Write, look, placement, plan,
-    receiver_signal, receiver_update, state_property,
+    Beam, Cell, Clicked, DyeHand, Face, Facing, Front, Side, Write, bridge_sound, cell_for_name,
+    dye_colour, dye_hand, dye_tint_argb, format_config, look, parse_config, placement, plan,
+    receiver_signal, receiver_update, removal_sound, state_property,
 };
 
 /// One source block: the laser block it writes, and whether it hangs on a support (upstream's
@@ -66,16 +70,6 @@ const SOURCES: [Source; 4] = [
     },
 ];
 
-/// `LaserBridgesConfig.blocks_cut_through_by_lasers`, minus the three airs, which
-/// [`classify`] handles as [`Cell::Air`].
-const CUTTABLE: [&str; 5] = [
-    "minecraft:short_grass",
-    "minecraft:tall_grass",
-    "minecraft:fern",
-    "minecraft:large_fern",
-    "minecraft:dead_bush",
-];
-
 /// The two blocks a beam writes: what a receiver reads as a live laser.
 const LASERS: [&str; 2] = [
     "laserbridges:laser_block_powered",
@@ -97,6 +91,40 @@ fn source_of(id: &str) -> Option<Source> {
 /// Whether this id is one of the two receivers.
 fn receiver_of(id: &str) -> Option<&'static str> {
     RECEIVERS.iter().copied().find(|receiver| *receiver == id)
+}
+
+/// Whether a dye click recolours this block: upstream's dyeable set is the four
+/// sources and the two receivers; the laser blocks it writes are not dyed by hand.
+fn dyeable(id: &str) -> bool {
+    source_of(id).is_some() || receiver_of(id).is_some()
+}
+
+/// Every block carrying a `color` state, for the block tint registration:
+/// upstream registers its one tint layer for the whole `BLOCKS_REG` table.
+const TINTED: [&str; 8] = [
+    "laserbridges:laser_source_block",
+    "laserbridges:laser_source_fullblock",
+    "laserbridges:laser_fence_source_block",
+    "laserbridges:laser_fence_source_fullblock",
+    "laserbridges:laser_block_powered",
+    "laserbridges:laser_fence_powered",
+    "laserbridges:laser_attached_receiver",
+    "laserbridges:laser_attached_receiver_fence",
+];
+
+/// Upstream's block colour handler: `DyeColor.byId(state COLOR).getTextureDiffuseColor()`.
+struct DyeTint;
+
+impl BlockTintSource for DyeTint {
+    fn color(&self, state: &BlockState, metadata: &dyn BlockMetadata) -> u32 {
+        let colour = state
+            .property(metadata, "color")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<u8>().ok())
+            .unwrap_or(0);
+        dye_tint_argb(colour)
+    }
 }
 
 /// Whether this block item is one of the wall-mounted blocks upstream refuses to place
@@ -331,6 +359,42 @@ fn jobs() -> MutexGuard<'static, Option<Jobs>> {
     JOBS.lock().expect("laserbridges job queue lock poisoned")
 }
 
+/// The loaded `laserbridges.json` (`LaserBridgesConfig`), or `None` before
+/// the first read: the compiled defaults then apply, exactly as upstream's
+/// shipped values. Module state for the same reason as [`JOBS`]: `generate`
+/// is a free function the block parts cannot reach a mod value through.
+static CONFIG: Mutex<Option<runtime::Config>> = Mutex::new(None);
+
+/// The config `generate` and `classify` run under right now.
+fn current_config() -> runtime::Config {
+    CONFIG
+        .lock()
+        .expect("laserbridges config lock poisoned")
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Keep the config a `config_loading`/`config_reloading` read parsed, ours
+/// only (every mod hears every config).
+fn config_seen(mod_id: &str, text: &str) {
+    if mod_id != "laserbridges" {
+        return;
+    }
+    let parsed = parse_config(text);
+    *CONFIG.lock().expect("laserbridges config lock poisoned") = Some(parsed);
+}
+
+/// The registered config: a `Server` config (the world's `serverconfig/`
+/// copy, else `config/`), written with the shipped defaults when missing.
+fn registered_config() -> mod_api::Config {
+    mod_api::Config::new(
+        "laserbridges",
+        ConfigKind::Server,
+        &format_config(&runtime::Config::default()),
+    )
+    .file(runtime::CONFIG_FILE)
+}
+
 /// Queue `job` for `pos` in `dimension`; two hooks reporting the same position merge.
 fn queue(dimension: &str, pos: [i32; 3], job: Job) {
     let mut guard = jobs();
@@ -379,6 +443,9 @@ fn generate(
     let Some(air) = host.block_state_id("minecraft:air") else {
         return;
     };
+    // `LaserBridgesConfig` as loaded: upstream reads `max_length` and the
+    // cut-through list from the same two fields on every generation.
+    let config = current_config();
     let target;
     let block;
     let writes = {
@@ -388,10 +455,26 @@ fn generate(
         };
         target = state;
         block = target.block();
-        plan(beam, power, MAX_LENGTH, |at| {
-            classify(level, facts, origin, beam, at, target)
+        plan(beam, power, config.max_length, |at| {
+            classify(level, facts, origin, beam, at, target, &config.cut_through)
         })
     };
+    // `generateBridge` plays its sound at the source on every generation:
+    // `laserbridges:on` when the computed length is non-zero, `off`
+    // otherwise, at BLOCKS source, 0.3 volume and 0.5 pitch. The clear of a
+    // removed source is a generation with power 0, so it plays `off` here too.
+    let _ = level.play_sound(
+        host,
+        bridge_sound(power, config.max_length),
+        [
+            f64::from(origin[0]) + 0.5,
+            f64::from(origin[1]) + 0.5,
+            f64::from(origin[2]) + 0.5,
+        ],
+        SoundSource::Blocks,
+        0.3,
+        0.5,
+    );
     for write in writes {
         let at = match write {
             Write::Cut { at } | Write::Place { at } | Write::Clear { at } => at,
@@ -440,6 +523,7 @@ fn classify(
     beam: Beam,
     at: i32,
     target: BlockState,
+    cut_through: &[String],
 ) -> Cell {
     let pos = offset(origin, beam.offset(at));
     let Some(current) = level.block_state(facts, pos) else {
@@ -453,11 +537,7 @@ fn classify(
     let Ok(name) = states.name(current.block()) else {
         return Cell::Solid;
     };
-    match name {
-        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" => Cell::Air,
-        cuttable if CUTTABLE.contains(&cuttable) => Cell::Cuttable,
-        _ => Cell::Solid,
-    }
+    cell_for_name(name, cut_through)
 }
 
 /// `Level.setBlock`'s `UPDATE_ALL`: neighbours and clients are told.
@@ -518,6 +598,30 @@ impl BlockPart for SourcePart {
     fn neighbor_changed(&self, _level: &mut dyn LevelTicksHost, event: &mut NeighborChangedEvent) {
         queue_evaluate(event);
     }
+
+    /// `CommonClass.init`'s dispenser dye behaviour, sources only (this part
+    /// is attached to the four sources, never the receivers): the faced
+    /// source takes the dye's colour and the dispenser keeps the rest.
+    fn dispense_method(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut DispenseMethodEvent<'_>,
+    ) -> Option<Dispensed> {
+        let colour = dye_colour(&event.stack.item().id(&*host))?;
+        let level = host.level(event.dimension)?;
+        let front = offset(event.pos, side(event.facing).vector());
+        let next = {
+            let facts: &dyn Host = &*host;
+            let states = facts.block_states();
+            event
+                .state
+                .with(&states, "color", &colour.to_string())
+                .ok()?
+        };
+        level.set_block(host, front, next, update_flags()).ok()?;
+        // 1000: the dispenser's click event, as a successful dispense (upstream's setSuccess).
+        Some((event.stack.clone().shrink(1), 1000))
+    }
 }
 
 /// A laser receiver's own part: where a placement points it, the front cell that moves it,
@@ -564,6 +668,76 @@ impl BlockPart for ReceiverPart {
     }
 }
 
+/// The off-hand slot in `inventory_slots` numbering (0..35 main, 40 offhand;
+/// `ctl inventory` presents it as 504).
+const OFFHAND_SLOT: u32 = 40;
+
+/// A dye click on a source or receiver (`handleUseItemOn`): set its `color`
+/// state and take one dye from the hand that dyed (`consume_slot`, a creative
+/// player keeps theirs, as upstream's `stack.consume(1, player)` does), and
+/// award `Stats.ITEM_USED` for the dye, as upstream does on every dye.
+/// Whether the click dyed the block.
+fn dye_click(
+    host: &mut dyn ServerHost,
+    click: &BlockClick<'_>,
+    colour: u8,
+    item_id: &str,
+    consume_slot: Option<u32>,
+) -> bool {
+    let Some(level) = host.level(click.dimension.key().id()) else {
+        return false;
+    };
+    let Some(state) = level.block_state(&*host, click.pos) else {
+        return false;
+    };
+    let name = {
+        let facts: &dyn Host = &*host;
+        let states = facts.block_states();
+        match states.name(state.block()) {
+            Ok(name) => name.to_owned(),
+            Err(_) => return false,
+        }
+    };
+    if !dyeable(&name) {
+        return false;
+    }
+    let next = {
+        let facts: &dyn Host = &*host;
+        let states = facts.block_states();
+        match state.with(&states, "color", &colour.to_string()) {
+            Ok(next) => next,
+            Err(_) => return false,
+        }
+    };
+    if level
+        .set_block(host, click.pos, next, update_flags())
+        .is_err()
+    {
+        return false;
+    }
+    // One dye from the hand that dyed; upstream's consume(1, player) is a
+    // no-op for a creative player. The stat is awarded either way, as
+    // upstream's unconditional awardStat after consuming.
+    if let Some(player) = host.player(click.player) {
+        if player.game_mode(host) != Some(GameMode::Creative)
+            && let Some(slot) = consume_slot
+            && let Some(slots) = player.inventory_slots(host)
+            && let Some((_, held)) = slots.into_iter().find(|(at, _)| *at == slot)
+        {
+            match held.shrink(1) {
+                Some(rest) => {
+                    let _ = player.set_inventory_slot(host, slot, Some(rest));
+                }
+                None => {
+                    let _ = player.set_inventory_slot(host, slot, None);
+                }
+            }
+        }
+        let _ = player.award_stat(host, StatType::Used, item_id, 1);
+    }
+    true
+}
+
 #[derive(Default)]
 struct Mod;
 
@@ -580,6 +754,44 @@ impl Hooks for Mod {
             let key = registrar.block_key(receiver);
             registrar.block_part(key, ReceiverPart);
         }
+    }
+
+    /// Upstream's `config/laserbridges.json` (a `Server` config): written
+    /// with the shipped defaults when missing, read per world.
+    fn register_configs(&self, _host: HostSide<'_>, event: &mut RegisterConfigsEvent<'_>) {
+        event.configs.push(registered_config());
+    }
+
+    /// A registered config was read: keep ours (`max_length` + cut list) for
+    /// the generations that follow.
+    fn config_loading(&self, _host: HostSide<'_>, event: &mut ConfigLoadingEvent<'_>) {
+        config_seen(&event.config.mod_id, &event.config.text);
+    }
+
+    /// The loaded file changed on disk: re-read it, as upstream's reload does.
+    fn config_reloading(&self, _host: HostSide<'_>, event: &mut ConfigReloadingEvent<'_>) {
+        config_seen(&event.config.mod_id, &event.config.text);
+    }
+
+    /// The `Server` config was dropped as its server stopped: the next world
+    /// reads it again, and until then the compiled defaults apply.
+    fn config_unloading(&self, _host: &mut dyn ServerHost, event: &mut ConfigUnloadingEvent<'_>) {
+        if event.config.mod_id == "laserbridges" {
+            *CONFIG.lock().expect("laserbridges config lock poisoned") = None;
+        }
+    }
+
+    /// Upstream's `RegisterColorHandlersEvent.Block` listener, for every
+    /// block in `BLOCKS_REG`: one tint layer, the dye colour of the state.
+    fn register_block_tint_sources(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut RegisterBlockTintSourcesEvent<'_>,
+    ) {
+        event.sources.register(
+            vec![TintLayer::Source(Arc::new(DyeTint))],
+            TINTED.iter().map(|id| (*id).to_owned()).collect(),
+        );
     }
 
     /// An authoritative server committed a changed state: evaluate a new source or receiver, and
@@ -631,6 +843,23 @@ impl Hooks for Mod {
         };
         for (pos, job) in take(&dimension) {
             if let Some((old, beam_id)) = job.clear {
+                // `handleOnRemove`: the metal break at the removed source
+                // (BLOCKS source, 0.3 volume, 0.5 pitch), then the beam
+                // clears with power 0 below (which plays `off`).
+                if let Some(sound) = removal_sound(true) {
+                    let _ = level.play_sound(
+                        host,
+                        sound,
+                        [
+                            f64::from(pos[0]) + 0.5,
+                            f64::from(pos[1]) + 0.5,
+                            f64::from(pos[2]) + 0.5,
+                        ],
+                        SoundSource::Blocks,
+                        0.3,
+                        0.5,
+                    );
+                }
                 let beam = {
                     let facts: &dyn Host = &*host;
                     let states = facts.block_states();
@@ -688,6 +917,60 @@ impl Hooks for Mod {
         let Some(stack) = click.stack else {
             return Flow::Continue;
         };
+        // Upstream tries the main hand, then the off hand (`handleUseItemOn`
+        // per hand): resolve which hand dyed from both held items — the
+        // clicked hand's stack, the other hand read from the inventory — and
+        // take the dye from that hand's slot. A dye click claims the block
+        // interaction.
+        let clicked_id = stack.item().id(&*host).to_owned();
+        let player = host.player(click.player);
+        let selected = player.and_then(|player| {
+            u32::try_from(player.selected_slot(&*host).unwrap_or(usize::MAX)).ok()
+        });
+        let main_id = if click.hand == Hand::Main {
+            clicked_id.clone()
+        } else {
+            match selected {
+                Some(slot) => player
+                    .and_then(|player| player.inventory_slots(&*host))
+                    .and_then(|slots| slots.into_iter().find(|(at, _)| *at == slot))
+                    .map(|(_, held)| held.item().id(&*host).to_owned())
+                    .unwrap_or_default(),
+                None => String::new(),
+            }
+        };
+        let off_id = if click.hand == Hand::Off {
+            clicked_id.clone()
+        } else {
+            player
+                .and_then(|player| player.inventory_slots(&*host))
+                .and_then(|slots| slots.into_iter().find(|(at, _)| *at == OFFHAND_SLOT))
+                .map(|(_, held)| held.item().id(&*host).to_owned())
+                .unwrap_or_default()
+        };
+        // Dye only on the clicked hand's own event: the pin offers both hand
+        // attempts, and dying on the main-hand event via the off hand's dye
+        // would dye again when the off-hand event arrives. Resolution still
+        // follows upstream precedence (main dye wins over off dye).
+        let clicked_hand = if click.hand == Hand::Main {
+            DyeHand::Main
+        } else {
+            DyeHand::Off
+        };
+        if let Some(hand) = dye_hand(&main_id, &off_id)
+            && hand == clicked_hand
+        {
+            let (item_id, slot) = match hand {
+                DyeHand::Main => (&main_id, selected),
+                DyeHand::Off => (&off_id, Some(OFFHAND_SLOT)),
+            };
+            if let Some(colour) = dye_colour(item_id)
+                && dye_click(host, click, colour, item_id, slot)
+            {
+                *event.cancellation_result = InteractionResult::Success;
+                return Flow::Cancel;
+            }
+        }
         if !sturdy_item(&stack.item().id(&*host)) {
             return Flow::Continue;
         }
@@ -768,6 +1051,18 @@ mod tests {
         assert_eq!(receiver_of(BRIDGE), None);
         assert_eq!(receiver_of("laserbridges:laser_block_powered"), None);
         assert_eq!(receiver_of("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn the_sources_and_receivers_are_dyeable_and_the_lasers_are_not() {
+        for id in [BRIDGE, BRIDGE_FULL, FENCE, FENCE_FULL] {
+            assert!(dyeable(id), "{id}");
+        }
+        assert!(dyeable("laserbridges:laser_attached_receiver"));
+        assert!(dyeable("laserbridges:laser_attached_receiver_fence"));
+        assert!(!dyeable("laserbridges:laser_block_powered"));
+        assert!(!dyeable("laserbridges:laser_fence_powered"));
+        assert!(!dyeable("minecraft:stone"));
     }
 
     #[test]
