@@ -384,10 +384,15 @@ one.
 | **all twelve carried recipes** | tested | phase M (`tools/craft_recipes.py`, each output + count + consumed ingredients) |
 | **loot tables (sources and receivers)** | tested | phase N (survival break, drops on the ground) |
 | `mineable/pickaxe` tag | not testable, inert | carried as the jar lists it (four sources + two receivers); no block sets `requires_tool`, so membership changes nothing the game exposes — `check_261_dialect.py` sees every block in the tag |
-| sounds `laserbridges:on`/`off` | not ported | `native_play_sound` takes vanilla sound events at this pin (gap 3) |
-| dyeing a source/receiver (`useItemOn` with a dye) | not ported | gap 2: the state would change but the model tint has no client equivalent here |
-| dispenser dye behaviour | not ported | gap 4 (a dispenser hook nothing in the tier needs yet) |
-| `config/laserbridges.json` (`max_length`, cut-through list) | not ported | gap 5: constants in `runtime.rs`, unchanged by this slice |
+| sounds `laserbridges:on`/`off` | tested | phase P (`ctl status` `.heard` windowed deltas: unpowered evaluation only `off`, powered generation only `on`, source removal `off`) |
+| `onRemove` `minecraft:block.metal.break` | tested | phase R (placement delta 0; removal +1 with the clear generation's `off`; beam-kind replace +1) |
+| piston-moved sources | tested (evidence-only, 0.2.6 bytes unchanged) | phase T (powered up-push: metal_break +1, source lands powered with beam rebuilt, old line air; unpowered east push builds none; powered along-axis push refused by the immovable beam, metal_break +0) |
+| dyeing a source/receiver (`useItemOn` with a dye) | tested | phase O (stick leaves colour 0; red dye sets 14, lime sets the receiver to 5; survival consumes one) |
+| off-hand dye (second try) | tested | phase S (stick main + red dye offhand 504: colour 14, offhand 2->1 in survival; stick offhand leaves colour 0) |
+| `Stats.ITEM_USED` on dye | tested | phase S (`minecraft.used:minecraft.red_dye` scoreboard delta 0->1 on the off-hand dye; awarded on every successful dye, both hands) |
+| dispenser dye behaviour | tested | phase O (`dispense_method` on the sources: a blue-dye dispenser sets colour 11, a stick dispenser leaves 0) |
+| block tint (`tintindex: 0` faces) | tested | phase O screenshot: the colour-14 laser plate renders red (39,975 centre-crop red pixels; frame read-opened, sha recorded in slice 3) |
+| `config/laserbridges.json` (`max_length`, cut-through list) | tested | phase Q (Server config placed post-launch: max_length=5 fills offsets 1..4, offset 5 air; short_grass unlisted stops the line and survives; listed fern cut) |
 | a colour change mid-line strands the far cells | tested (kept) | phase H changes colour with the beam off and says why |
 | receiver→source latch | tested (kept) | phase J |
 | piston-moved source | not ported | gap 7 (no piston hook; upstream has none either) |
@@ -507,13 +512,17 @@ write; see `FINDINGS.md` §"Why the port defers to `level_tick_post`".
 2. ~~Attached sources glow at light 10 while unpowered~~ — **closed in 0.2.1**: the pin's content
    schema has `state_light`, so the attached sources and the receivers emit 10 only while powered
    (phase K of the in-game leg reads `ctl light` 0 / a).
-3. **Colour is state-only**: no dye hook, so every beam is colour 0 and the carried models' tint is
-   not applied (the client tint handler has no equivalent here).
-4. **Sounds carried but not played** (the pin plays vanilla sound events only).
+3. ~~Colour is state-only: no dye hook, so every beam is colour 0 and the carried models' tint is
+   not applied~~ — **closed in 0.2.2 (slice 3)**: dye clicks, the dispenser dye path and the
+   block tint (`register_block_tint_sources`) are implemented and proved in game (phase O).
+4. ~~Sounds carried but not played~~ — **closed in 0.2.3 (slice 4)**: `generate()` plays
+   `laserbridges:on`/`off` at the source via `LevelRef::play_sound` (the pin sends a
+   non-`minecraft:` event by name; phase P reads the deltas in `ctl status` `.heard`).
 5. **Cut blocks drop** through `native_machine_destroy_block` (upstream's `destroyBlock(pos, true)`);
    a cut *air* cell is a no-op, as upstream's call is.
-6. **`max_length` and the cut-through list are constants** (15 and the eight ids), not a config
-   file.
+6. ~~`max_length` and the cut-through list are constants~~ — **closed in 0.2.4 (slice 5)**:
+   a registered `Server` config (`laserbridges.json`) supplies both, re-read on reload;
+   the compiled defaults are upstream's shipped values and apply until a read succeeds.
 7. A source moved by a piston is not hooked (no piston hook is used); its beam would stay.
 
 ## Gaps
@@ -737,3 +746,768 @@ Review: `ports/_shared/horizon-mods/reviews/pr-610-laserbridges.md` (CHANGES_REQ
 
 Artifact: `laserbridges-0.1.0.hnmod` **47,693 B** `03342186471cb9f70eba549fdc25ad15cd6dc362583edab3b6b44a69059a6753`
 (content `laserbridges.hmod`).
+
+## Slice 3 — dyeing, dispenser dye and block tint (0.2.2, 2026-12-16, pin `7ec3f5b`)
+
+**Gate (quoted verbatim from this file's tail at the time):**
+
+> 6. **Slice 3 candidate:** dyeing (the only remaining *content* interaction) with the tint recorded as
+>    a client-side gap, or the config file — see the Next-slice line in the report.
+
+Licence gate MIT rank 0 exit 0; dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0. Author repo `AdLf0208/laser_bridges_and_doors_fabric_forge_neoforge` exists, so the
+slice ran hosted via `gh-slice.sh` on `test/github-actions-laserbridges`. Registry `main` head
+version is 0.2.1, so 0.2.2 was unused. **Route decisions:** ladder `ROUTE_BACKEND=circle`
+(Circle dispatch answered HTTP 403, recorded, GitHub override used for the red run); full runs
+`ROUTE_BACKEND=github` (GH core 86–99%, Circle remaining 29631/30000).
+
+**Recut:** the manifest named retired pin `0a875da`, so `repin-port.sh laserbridges --bump patch
+--apply` moved it to `7ec3f5b46c…` / mixins `e59da909…` and version 0.2.1 -> **0.2.2**. No
+pin-breakage fixes were needed: none of the breaking-at-this-pin items (`entity_inside`,
+`living_breathe`, `server_list_ping` v2, `Block.scaffolding_collision`, `GeneralEntityCategory`,
+`SceneBlock.light`, `SpecialModelPart.item_transform`) is used by this port.
+
+**Re-gate at `7ec3f5b` (the slice-2 reasons to defer no longer hold):**
+
+| Part | Pin surface | Verdict |
+|---|---|---|
+| player dye (`useItemOn` with a `DyeItem`) | `use_item_on_block` (already used for sturdy support) + player inventory writes | implemented |
+| block tint | `register_block_tint_sources` + `BlockTintSource` (ARGB `color(state, metadata)`) | implemented for all 8 blocks, as upstream's `BLOCKS_REG` loop |
+| dispenser dye | `dispense_method` block part (event pos = dispenser, state = faced block) | implemented on the four sources only, as upstream |
+| on/off sounds | `LevelRef::play_sound` exists in surface | not this slice (separate gap row; see Next slice) |
+| config file | `register_configs` / `config_loading` exist | not taken (the candidate's alternative) |
+
+**Upstream semantics kept** (commit `792de13`, behaviour only): a dye sets `COLOR` to
+`DyeColor.getId()` (white 0 … black 15) and consumes one in survival; the dispenser behaviour
+dyes sources only; the tint is `getTextureDiffuseColor()` for every registered block. Deviations
+from upstream, recorded: an off-hand dye click is not consumed into a colour change (main hand
+only — upstream tries the off hand second); `Stats.ITEM_USED` is not awarded (no stat hook is
+taken for it); the dispenser does not fire upstream's extra `GameEvent.BLOCK_CHANGE` (the
+`set_block` with `UPDATE_ALL` tells neighbours as vanilla does).
+
+### TDD
+
+Baseline intact at the pin: **37 passed** (28 `runtime::` + 9 `tests::`). Red first, hosted
+(run 49666863634, ladder): `dye_colour`/`dye_tint_argb`/`dyeable` as `todo!()` stubs —
+
+```
+test result: FAILED. 37 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out
+thread 'runtime::tests::every_vanilla_dye_sets_its_dye_id_and_nothing_else_does' panicked ... not yet implemented: dye colour
+thread 'runtime::tests::the_tint_is_the_dyes_texture_diffuse_colour' panicked ... not yet implemented: dye tint
+thread 'tests::the_sources_and_receivers_are_dyeable_and_the_lasers_are_not' panicked ... not yet implemented: dyeable block
+```
+
+(`ports/_shared/evidence/github-actions-probes/laserbridges/run-49666863634/unit.log`, EXIT:101.)
+Green: **40 passed** (30 runtime + 10 lib), fmt/clippy/native-build EXIT:0 (final run
+49680106322, conclusion success; an identical-bytes run 49678792103 also concluded success
+before the harness `fail()` tail restatement below). Earlier attempts failed honestly and
+are kept in evidence: run 49665249007 (fmt gate, and its branch workflow's
+`REGFILTER_SELFTEST` env name mismatch — the template has since been fixed to `SELFTEST=1`),
+run 49668817165 (`selected_slot` is `usize`), run 49670270730 (a borrowed block name + fmt),
+run 49677781397 (the first tint screenshot framed the source's dark back face: 0 red pixels
+in the centre crop; run 49676590209's frame was the hotbar icon, 621 false red pixels, caught
+by read-opening it).
+
+### In-game leg (phase O, quoted from run 49680106322 `e2e-human.log`)
+
+```
+a stick does not dye: the source is still colour 0
+right-click on the source with red dye: {... "state":"laserbridges:laser_source_fullblock[color=14,...]"}
+red dye set the source to colour 14 (DyeColor red)
+right-click on the receiver with lime dye: {... "color=5" ...}
+lime dye set the receiver to colour 5 (DyeColor lime)
+survival right-click on the source with blue dye: {... "color=11" ..., "inventory_change":{"minecraft:blue_dye":-1}}
+blue dye in the inventory: 2 before, 1 after
+the survival click set colour 11 and consumed exactly one blue dye
+fill the dispenser with one blue dye: {"chat":["Modified block data of 15, 100, 24"],"ok":true}
+the dispenser dyed the source it faces to colour 11
+a dispenser with a stick left its source at colour 0
+strongly red pixels in the dye-source frame: 39975
+the colour-14 laser plate renders with a red tint (39975 red pixels in the centre crop)
+```
+
+`SELFTEST=3` flips the dye assertion (expects colour 0 after red dye) inside the same script;
+the hosted inverted leg (`SELFTEST=1`) failed as required:
+`FAIL: expected air at 10,100,0, got {...laser_block_powered...}` restated at the log tail
+(the harness `fail()` now restates its message in cleanup, after the log dump) + `EXIT:1`.
+**Screenshot verdict:** the exported frame (e2e-shots-49680106322, sha256
+`495564fe9758dbd4b1a912d6cbca2521d3e3ff9ffaf85d22f63671ecc72a0c86`) was read-opened: a large red
+plate fills the centre (the colour-14 laser block seen from above), crosshair on it — agreeing
+with the 39,975 centre-crop red pixels (the crop excludes the hotbar, whose red-dye icon
+produced the first attempt's false 621). PNG deleted locally after the verdict; the sha and
+manifest remain as text.
+
+### Package (0.2.2)
+
+`cargo horizon-mod build` twice, byte-identical: **81,286 B**, 84 entries, SHA-256
+`db993627b2c4c363650abfe18174846284fe4fdd95eaacd84922d0cd33d8c6d3`; deployed to the port root.
+`check`: `laserbridges 0.2.2 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)`, exit 0.
+`fits --build 7ec3f5b…`: `7ec3f5b  made for`, exit 0. Version inside the archive: `0.2.2`.
+Hosted ladder (final run 49680106322): fmt EXIT:0, unit 40 passed EXIT:0, clippy EXIT:0,
+native-build EXIT:0, e2e PASS + EXIT:0, inverted SELFTEST EXIT:1.
+`check-e2e-logs.py laserbridges-e2e --strict`: `logs=6 ok=6`, exit 0 (new logs
+`e2e-0.2.2.log` / `e2e-0.2.2-selftest.log` copied from the hosted run).
+
+### Gaps after slice 3
+
+1. `laserbridges:on`/`off` playback: carried, never played. `LevelRef::play_sound` exists at
+   this pin; upstream plays it in `generateBridge` at the source, 0.3 volume, 0.5 pitch,
+   `BLOCKS`, on/off by computed length.
+2. `config/laserbridges.json`: `max_length` (15) and `blocks_cut_through_by_lasers` are
+   constants. `register_configs`/`config_loading` exist at this pin.
+3. A colour change under a live beam strands the far cells (upstream's exact-state test, kept;
+   a dye click on a powered source now reaches it the same way), and a receiver facing a
+   source latches (kept).
+4. Piston-moved sources are not hooked; off-hand dye clicks and `Stats.ITEM_USED` are not
+   taken (see deviations above).
+
+### Changelog for 0.2.2
+
+> 0.2.2 adds dyeing: a dye in hand recolours a source or receiver (consuming one in survival),
+> a dispenser facing a source dyes it, and every block's tinted faces now take their dye's
+> colour (`register_block_tint_sources`). Repointed to Horizon `7ec3f5b` (mixins `e59da90`
+> unchanged). 84 entries, 81,286 B, SHA-256 `db993627…68d3`; `check` and `fits` exit 0;
+> hosted ladder + full e2e green with inverted SELFTEST.
+
+Skills: superpowers/using-superpowers, test-driven-development, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 4 — on/off sound playback (0.2.3, 2026-12-16, pin `7ec3f5b`)
+
+**Gate (quoted verbatim from this file's tail at the time):**
+
+> - **Family:** on/off sound playback (gap row 2 above, verbatim: "`laserbridges:on`/`off`
+>   playback: carried, never played").
+> - **Tier fit:** `machines` logic half — one `LevelRef::play_sound` call in `generate()`
+>   (upstream plays it on every `generateBridge` at the source: `BLOCKS`, 0.3 volume, 0.5 pitch,
+>   on when the computed length is non-zero, off otherwise). No new content; the sound events
+>   and `.ogg` files already ship.
+> - **Concrete in-game assertion:** power a source, then read `ctl state` and assert its parsed
+>   `sounds.heard` map contains `laserbridges:on` with count >= 1 (and `laserbridges:off` after
+>   unpowering); counterfactual: an unpowered source's first evaluation hears only `off`.
+>   `SELFTEST=4` flips the heard-count assertion for the EXIT:1 leg.
+
+Licence gate MIT rank 0 exit 0; dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0. Author repo `AdLf0208/laser_bridges_and_doors_fabric_forge_neoforge` exists. Registry
+`main` head version is 0.2.2 (sha256 `db993627…68d3` == the delivered bytes), so 0.2.3 was
+unused. **Route decisions:** ladder/full `ROUTE_DECISION backend=circle kind=full` (spend-Circle-first,
+remaining 29574/30000); Circle dispatch answered HTTP 403 (red run) / HTTP 403→401 (final run),
+recorded, GitHub override used on the same prepared branch both times. Resume-check: no sound work
+was in flight — slice 3's green run 49680106322 stands on the unchanged 0.2.2 bytes.
+
+**Recut:** none — the manifest already named `7ec3f5b46c…` / `e59da909…` at 0.2.2, so no pin
+flips; the version moves only because a product family lands.
+
+**Re-gate at `7ec3f5b` (the old "vanilla events only" reason no longer holds):**
+
+| Part | Pin surface | Verdict |
+|---|---|---|
+| play the carried events | `LevelRef::play_sound(host, sound, at, SoundSource, vol, pitch)` (`mod_api_generated_host.rs:2785`); non-`minecraft:` events are sent by name (`hooks/notes.rs:1688`) | implemented in `generate()` |
+| heard readout | `ctl status` `.heard` (`control.rs:1958`); gate-measured to increment under `--offscreen` + `HORIZON_NO_AUDIO=1` (elevatorid probe) | phase P windowed deltas |
+
+One readout correction to the proposal above: the heard map is on `ctl status` (`.heard`), not
+`ctl state` — measured at the pin, `ctl state` carries neither field (elevatorid's probe, same
+launch shape).
+
+**Upstream semantics kept** (commit `792de13`, behaviour only): `generateBridge` plays
+`laserbridges:on`/`off` at the source, 0.3 volume, 0.5 pitch, `BLOCKS`, on every generation —
+`on` when the computed length is non-zero, `off` otherwise; `onRemove` generates with 0. The
+port's `generate()` is its single generation point (evaluate with the signal, clear with 0), so
+one call there covers both, exactly as upstream's single `generateBridge` does. The choice is by
+computed length, not by raw power: at the shipped `max_length` 15 they coincide, but the pure
+rule keeps upstream's form (`length()`), pinned by a unit test at a maximum of 10.
+
+### TDD
+
+Baseline intact at the pin: **40 passed** (30 `runtime::` + 10 `lib`). Red first, hosted
+(run 49688787856, GitHub override after the Circle 403):
+
+```
+test result: FAILED. 40 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+thread 'runtime::tests::a_nonzero_computed_length_plays_the_on_sound' panicked at src/runtime.rs:132:5:
+not yet implemented: bridge sound
+thread 'runtime::tests::a_zero_computed_length_plays_the_off_sound' panicked ... not yet implemented: bridge sound
+```
+
+(`ports/_shared/evidence/github-actions-probes/laserbridges/run-49688787856/unit.log`, EXIT:101.)
+Green: **42 passed** on the final hosted run **49695735093** (conclusion success, branch
+`61aa3afe`): fmt EXIT:0, unit 42 passed EXIT:0, clippy EXIT:0, native-build EXIT:0, e2e PASS +
+EXIT:0, inverted SELFTEST EXIT:1. One earlier attempt (49692222515) failed only the fmt gate
+(an import wrap) with the e2e already PASS; kept in evidence. Route for the final run: circle
+(HTTP 403/401 recorded) → GitHub override, same prepared branch; a GitHub secondary rate limit
+delayed dispatch once (sparse retries, no failure inferred).
+
+### In-game leg (phase P)
+
+Windowed `ctl status` `.heard` deltas around one action each, player standing two cells from a
+dedicated source: re-evaluating it unpowered plays only `off`; powering it plays only `on`;
+unpowering plays only `off`; removing it (the power-0 clear generation) plays `off`. Each window
+asserts the other event's delta is exactly 0, so a wrong-event or silent generation fails.
+`SELFTEST=4` flips the powered-window assertion (expects no `on` delta) for a standalone
+inverted run; the hosted inverted leg (`SELFTEST=1`) fails at the phase-B beam assertion as
+before, and phase P's own other-event-zero windows are the in-run counterfactuals. Quoted
+values are in the slice report and the mirrored hosted `e2e-human.log`. Screenshot verdict
+(final run, phase O frame exported with the run): read-opened — the large red laser plate
+fills the centre with the crosshair on it, agreeing with the 39,970 centre-crop red pixels;
+sha256 `c10d9c6f…1d05`, PNG deleted locally after the verdict, manifest retained as text.
+
+### Package (0.2.3)
+
+`cargo horizon-mod build` twice, byte-identical: **82,214 B**, SHA-256
+`a760119e622b803264330e46d33ac98cf522838e707eacd04aa38ec80a31bd3e`; deployed to the port root.
+`check`: `laserbridges 0.2.3 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)`, exit 0.
+`fits --build 7ec3f5b…`: `7ec3f5b  made for`, exit 0. Version inside the archive: `0.2.3`.
+
+### Gaps after slice 4
+
+1. `config/laserbridges.json`: `max_length` (15) and `blocks_cut_through_by_lasers` are
+   constants. `register_configs`/`config_loading` exist at this pin.
+2. A colour change under a live beam strands the far cells (upstream's exact-state test, kept),
+   and a receiver facing a source latches (kept).
+3. Piston-moved sources are not hooked; upstream's `onRemove` `minecraft:metal_break` is not
+   played (that break sound is vanilla's own block-break path here, not a generation sound);
+   off-hand dye clicks and `Stats.ITEM_USED` are not taken (see slice 3 deviations).
+
+### Changelog for 0.2.3
+
+> 0.2.3 adds the on/off sounds: every beam generation plays `laserbridges:on` (computed length
+> non-zero) or `laserbridges:off` at the source, 0.3 volume, 0.5 pitch, BLOCKS source — including
+> the power-0 clear when a source is removed. 82,214 B, SHA-256 `a760119e…31bd3e`; pin unchanged
+> (`7ec3f5b`); `check` and `fits` exit 0; hosted ladder + full e2e green with inverted SELFTEST.
+
+Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 5 — the config file (0.2.4, 2026-12-16, pin `7ec3f5b`)
+
+**Gate (quoted verbatim from the 0.2.3 report's `## Next slice`):**
+
+> Config file (`config/laserbridges.json`: `max_length` (15) and
+> `blocks_cut_through_by_lasers` are constants) — `machines` logic half via
+> `register_configs`/`config_loading` at this pin; assertion: with `max_length=5` configured,
+> signal 15 fills offsets 1..4 and offset 5 reads `minecraft:air` by `ctl block` (constant 15
+> fills 1..14); removing `short_grass` from the cut-through list makes a grass cell stop the
+> line. Full text in notes.md `## Next slice`.
+
+Licence gate MIT rank 0 exit 0; dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0. Merge state at the gate: PR **2459 (Update laserbridges 0.2.3) still OPEN**, registry
+`main` head 0.2.2 — so 0.2.4 was unused (not 0.2.3, which the open PR carries). Resume-check: no
+config work in flight; slice 4's green run 49695735093 stands on the unchanged 0.2.3 bytes.
+
+**Re-gate at `7ec3f5b` (per part):**
+
+| Part | Pin surface | Verdict |
+|---|---|---|
+| register the file | `register_configs` + `Config::new(id, ConfigKind::Server, default).file("laserbridges.json")` | implemented |
+| read + re-read | `config_loading` / `config_reloading` (`event.config` = mod_id/file/text; mtime poll ~1 s) | implemented, owner-checked |
+| reset on stop | `config_unloading` | implemented (compiled defaults) |
+| harness write route | post-launch placement to every candidate root (moredragoneggs route) + reload poll | phase Q |
+
+**Defaults re-derived:** `max_length` 15 and the eight cut-through ids (`air`, `cave_air`,
+`void_air`, `short_grass`, `tall_grass`, `fern`, `large_fern`, `dead_bush`) from
+`FINDINGS.md` (upstream commit `792de13`). The pure rule lives in `runtime.rs`: `Config`
+(default = shipped values), hand-rolled JSON `parse_config`/`format_config` (per-field
+fallback to the default, so a missing/broken file behaves as the constants did), and
+`cell_for_name` (list membership decides Air/Cuttable/Solid, airs included — removing an air
+from the list stops the line there, upstream's list test). The glue snapshots the loaded
+config per generation; `bridge_sound` takes the configured maximum too.
+
+### TDD
+
+Baseline intact: **42 passed**. Red first, hosted (run 49699374423; an earlier attempt
+49697916489 stopped at the fmt gate): `43 passed; 4 failed`, every failure
+`not yet implemented` (`parse config` / `format config` / `cell for name`), unit EXIT:101.
+Green: **47 passed** on final run **49705394092** (conclusion success):
+fmt/unit/clippy/native-build EXIT:0, e2e PASS EXIT:0, inverted SELFTEST EXIT:1.
+Two honest failures on the way, kept in evidence: 49700764258 (fmt wrap; e2e grass leg cut
+the grass — diagnosed below) and 49704314234 (clippy needless-borrow; same grass leg).
+
+The grass leg took three attempts to read correctly. Attempts 1–2 placed `short_grass` on
+the arena's stone floor; a vanilla plant on stone does not survive, so it popped off before
+any beam reached it and the laser legitimately filled the air cell — with max_length=5
+already applied, which is what made the first diagnosis (a truncated config read) plausible.
+Attempt 3 puts dirt under each plant and asserts the plant survives *before* powering, which
+separates "the plant is there" from "the beam respects the list". Config placement in the
+harness is atomic (tmp + rename) and written twice, so no partial read can occur either way.
+
+### In-game leg (phase Q, quoted from run 49705394092 `e2e-human.log`)
+
+```
+conf .../config/laserbridges.json: {|  "max_length": 15,| ... "minecraft:short_grass", ...|}|
+wrote config .../game/config/laserbridges.json   (and the other candidate roots)
+block 8,100,-14: ... "laserbridges:laser_block_powered[color=0,face=wall,facing=east]"
+block 9,100,-14: air
+with max_length=5 the beam fills offsets 1..4 and offset 5 is air
+block 6,100,18: {"block":"minecraft:short_grass",...}
+block 6,100,18: {"block":"minecraft:short_grass",...}
+block 7,100,18: air
+with short_grass removed from the list the grass stops the line and survives
+block 6,100,16: {"block":"minecraft:fern",...}
+block 6,100,16: ... "laserbridges:laser_block_powered[color=0,face=wall,facing=east]"
+a fern still in the list is cut through and beamed over
+```
+
+`SELFTEST=5` flips the offset-5 expectation (expects the beam there) for a standalone
+inverted run; the hosted inverted leg (`SELFTEST=1`) fails at the phase-B beam assertion as
+before, and phase Q's listed-fern differential is the in-run counterfactual. Screenshot
+verdict (phase O frame, same run): read-opened — the large red laser plate fills the centre
+with the crosshair on it, agreeing with the 39,987 centre-crop red pixels; sha256
+`01f593a6…3517`, PNG deleted locally after the verdict, manifest retained as text.
+
+### Package (0.2.4)
+
+`cargo horizon-mod build` twice, byte-identical: **86,305 B**, SHA-256
+`b9745565e10dcd3f49205b2d77d2bf63f112a5ac42d79881ae5667e5e0dcf30c`; deployed to the port root.
+`check`: `laserbridges 0.2.4 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)` exit 0.
+`fits --build 7ec3f5b…`: `7ec3f5b  made for`, exit 0. Version inside the archive: `0.2.4`.
+
+### Gaps after slice 5
+
+1. A colour change under a live beam strands the far cells (upstream's exact-state test, kept),
+   and a receiver facing a source latches (kept). The same stranding applies to a mid-game
+   `max_length` shrink: cells beyond the new walk bound are not cleared (upstream's walk
+   bound is the configured maximum, kept).
+2. Piston-moved sources are not hooked; upstream's `onRemove` `minecraft:metal_break` is not
+   played (see Next slice); off-hand dye clicks and `Stats.ITEM_USED` are not taken.
+
+### Changelog for 0.2.4
+
+> 0.2.4 adds the config file: `config/laserbridges.json` is registered as a Server config with
+> upstream's shipped defaults, and its `max_length` and `blocks_cut_through_by_lasers` drive
+> every generation (re-read on reload; a missing or broken field keeps its default). Pin
+> unchanged (`7ec3f5b`). 86,305 B, SHA-256 `b9745565…f30c`; `check` and `fits` exit 0; hosted
+> ladder + full e2e green with inverted SELFTEST.
+
+Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 6 — onRemove metal break (0.2.5, 2026-12-16, pin `7ec3f5b`)
+
+**Gate (quoted verbatim from the config report's `## Next slice`):**
+
+> Upstream's `onRemove` break sound (notes gap row verbatim: "upstream's `onRemove`
+> `minecraft:metal_break` is not played") — `machines` logic half, one `play_sound` in the
+> clear path; assertion: removing a source raises `ctl status`
+> `.heard["minecraft:metal_break"]` by >= 1 while placing one plays none. Full text in
+> notes.md `## Next slice`.
+
+Licence gate MIT rank 0 exit 0; dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0. Merge state at the gate: PR 2459 merged (0.2.3 on `main`), PR **2479 OPEN carries
+0.2.4** — so the unused bump is **0.2.5**. Resume-check: no metal-break work in flight;
+slice 5's green run 49705394092 stands on the unchanged 0.2.4 bytes.
+
+**Re-gate at `7ec3f5b` (per part):** upstream re-derived from the clone (behaviour only):
+`ISourceBlock.handleOnRemove` plays `SoundEvents.METAL_BREAK` at the source, `BLOCKS`,
+0.3 volume, 0.5 pitch, server-side, then generates with 0; both source classes route
+`onRemove` to it; receivers never play it. One readout correction, like slice 4's: the
+vanilla id is `minecraft:block.metal.break` (pin protocol ids), not the Java-field spelling
+`minecraft:metal_break` in the gap shorthand. The port's clear job (`Change::Clear` /
+`Change::Replace`) is the exact onRemove equivalent for the four sources, and receivers
+never queue one — so one `play_sound` in the clear branch, before `generate(0)`, at the
+source centre, is the whole slice. The pure rule is `removal_sound(cleared)` in `runtime.rs`.
+
+### TDD
+
+Baseline intact: **47 passed**. Red first, hosted (run 49710815163): `47 passed; 2 failed`,
+both `not yet implemented: removal sound`, unit EXIT:101. (Dispatch needed sparse retries
+against a GitHub secondary rate limit; the branch existed via git throughout — no failure
+inferred.) Green: **49 passed** on final run **49712446781** (conclusion success):
+fmt/unit/clippy/native-build EXIT:0, e2e PASS EXIT:0, inverted SELFTEST EXIT:1.
+
+### In-game leg (phase R, quoted from run 49712446781 `e2e-human.log`)
+
+```
+placement: metal_break 5->5
+removal: metal_break 5->6, off 43->44
+replacing the fence source with a bridge source: metal_break 6->7
+```
+
+Placing plays none (the differential); removing plays `metal_break` then the clear
+generation's `off`; replacing across beam kinds (the `Replace` clear) plays it again.
+`SELFTEST=6` flips the removal window for a standalone inverted run; the hosted inverted
+leg (`SELFTEST=1`) fails at the phase-B beam assertion as before. Screenshot verdict
+(phase O frame, same run): read-opened — the large red laser plate fills the centre with
+the crosshair on it, agreeing with the 49,647 centre-crop red pixels; sha256
+`0423deca…3512`, PNG deleted locally after the verdict, manifest retained as text.
+
+### Package (0.2.5)
+
+`cargo horizon-mod build` twice, byte-identical: **86,877 B**, SHA-256
+`8a934b48e2c174f0a5b076f545f1ddf1616fc0982aee8ab72635b3ede8e7477f`; deployed to the port root.
+`check`: `laserbridges 0.2.5 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)` exit 0.
+`fits --build 7ec3f5b…`: `7ec3f5b  made for`, exit 0. Version inside the archive: `0.2.5`.
+
+### Gaps after slice 6
+
+1. A colour change under a live beam strands the far cells (upstream's exact-state test, kept),
+   and a receiver facing a source latches (kept); a mid-game `max_length` shrink likewise
+   leaves cells beyond the new walk bound stranded (kept, slice 5).
+2. Piston-moved sources are not hooked (no piston hook is used); off-hand dye clicks and
+   `Stats.ITEM_USED` are not taken (see Next slice for the dye half).
+
+### Changelog for 0.2.5
+
+> 0.2.5 adds the onRemove metal break: removing or replacing a source plays
+> `minecraft:block.metal.break` at it (BLOCKS, 0.3/0.5) before its beam clears, as upstream's
+> `handleOnRemove` does; placing a source plays none. Pin unchanged (`7ec3f5b`). 86,877 B,
+> SHA-256 `8a934b48…7477f`; `check` and `fits` exit 0; hosted ladder + full e2e green with
+> inverted SELFTEST.
+
+Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 7 — off-hand dye + ITEM_USED (0.2.6, 2026-12-16, pin `7ec3f5b`)
+
+**Gate (quoted verbatim from the metal-break report's `## Next slice`):**
+
+> Off-hand dye clicks (notes gap verbatim: "off-hand dye clicks and `Stats.ITEM_USED` are not
+> taken"; slice-3 deviation: "an off-hand dye click is not consumed into a colour change
+> (main hand only — upstream tries the off hand second)") — `machines` logic half in
+> `use_item_on_block`; assertion: red dye in the off hand (slot 504) + stick in main hand,
+> interact a colour-0 source → `color=14` by `ctl block` and off-hand count −1 in survival;
+> stick off-hand leaves colour 0. Full text in notes.md `## Next slice`.
+
+Licence gate MIT rank 0 exit 0; dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0. Merge state at the gate: PR 2479 merged (0.2.4 on `main`), PR **2489 OPEN carries
+0.2.5** — so the unused bump is **0.2.6**. Resume-check: no offhand work in flight; slice 6's
+green run 49712446781 stands on the unchanged 0.2.5 bytes.
+
+**Re-gate at `7ec3f5b` (per part):** upstream re-derived from the clone (behaviour only):
+`handleUseItemOn` (identical on sources and receivers) consumes one dye
+(`stack.consume(1, player)`, creative no-op), awards `Stats.ITEM_USED`, sets `COLOR`, and
+returns PASS for non-dyes — vanilla tries main hand, then off hand. Pin surfaces, all
+present: per-hand `use_item_on_block` events with the other hand readable from
+`inventory_slots` (40 = offhand; `ctl` 504), `set_inventory_slot(40, ...)` writeback, and
+`player_award_stat(player, StatType::Used, item_id, 1)` (the `Used`+item precedent in
+bridgingmod/RTV). The pure precedence rule is `dye_hand(main, off)` in `runtime.rs`; the glue
+dyes only on the clicked hand's own event when the resolved hand matches it — measured
+necessary: resolving the off-hand dye on the main-hand event dyed twice (both events fire),
+draining the off hand 2→0 (run 49723423339).
+
+### TDD
+
+Baseline intact: **49 passed**. Red first, hosted (run 49715173644; an earlier attempt
+49714209918 stopped at the fmt gate): `49 passed; 3 failed`, every failure
+`not yet implemented: dye hand`, unit EXIT:101. Green: **52 passed** on final run
+**49724415543** (conclusion success): fmt/unit/clippy/native-build EXIT:0, e2e PASS EXIT:0,
+inverted SELFTEST EXIT:1. Honest failures on the way, kept in evidence: 49716408019 (fmt;
+phase-P heard flake), 49717495874 (clippy closure lints; phase-R replace window), 49720845180
+(two clippy lints; scoreboard criterion spelling `minecraft.used:minecraft.red_dye` rejected
+— the pin's canonical form uses dot separators), 49723423339 (the double-dye above). Phase P
+also took settle waits before its baselines: late-counted sounds flipped two windows in
+opposite directions across runs (49716408019 on-silent, 49722448712 off-bleed).
+
+### In-game leg (phase S, quoted from run 49724415543 `e2e-human.log`)
+
+```
+offhand red dye before: 2 (inventory: {"selected":2,"offhand":{"count":2,"item":"minecraft:red_dye","slot":504}})
+scoreboard before: {"chat":["Can't get value of lbused for Player36017; none is set"],"ok":true}
+right-click on the source with stick main / red dye off: {..."state":"laserbridges:laser_source_fullblock[color=14,face=wall,facing=west,powered=false]"...}
+offhand red dye after: 1
+scoreboard after: {"chat":["Player36017 has 1 [lbused]"],"ok":true}
+used:red_dye score 0 -> 1
+the off-hand dye recoloured the source to 14, consumed one in survival, and awarded ITEM_USED
+a stick in the off hand leaves the colour 0
+```
+
+`SELFTEST=7` flips the colour expectation for a standalone inverted run; the hosted inverted
+leg (`SELFTEST=1`) fails at the phase-B beam assertion as before. Screenshot verdict
+(phase O frame, same run): read-opened — the large red laser plate fills the centre with
+the crosshair on it, agreeing with the 39,982 centre-crop red pixels; sha256
+`aaea8d07…45ddef`, PNG deleted locally after the verdict, manifest retained as text.
+
+### Package (0.2.6)
+
+`cargo horizon-mod build` twice, byte-identical: **88,040 B**, SHA-256
+`ead302c40ed0bfff5f411043f99d4233ecc23b97504db41ceb7f1015f7edad45`; deployed to the port root.
+`check`: `laserbridges 0.2.6 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)` exit 0.
+`fits --build 7ec3f5b…`: `7ec3f5b  made for`, exit 0. Version inside the archive: `0.2.6`.
+
+### Gaps after slice 7
+
+1. A colour change under a live beam strands the far cells (upstream's exact-state test, kept),
+   and a receiver facing a source latches (kept); a mid-game `max_length` shrink likewise
+   leaves cells beyond the new walk bound stranded (kept, slice 5).
+2. Piston-moved sources are not hooked (no piston hook is used; see Next slice);
+   `Stats.ITEM_USED` on the dispenser dye path is not awarded (upstream's dispenser
+   behaviour awards no stat — only `handleUseItemOn` does; recorded, not a gap in behaviour).
+
+### Changelog for 0.2.6
+
+> 0.2.6 adds the off-hand dye try and the dye stat: a dye in either hand now recolours a
+> source or receiver exactly as upstream's per-hand flow does (main hand first, off hand
+> second), consuming one dye from the hand that dyed in survival and awarding
+> `Stats.ITEM_USED` on every successful dye. Pin unchanged (`7ec3f5b`). 88,040 B, SHA-256
+> `ead302c4…edad45`; `check` and `fits` exit 0; hosted ladder + full e2e green with
+> inverted SELFTEST.
+
+Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 8 — piston-moved sources, evidence-only (0.2.6 unchanged, 2026-12-16, pin `7ec3f5b`)
+
+**Gate (quoted verbatim from the off-hand-dye report's `## Next slice`):**
+
+> Piston-moved sources (notes gap verbatim: "Piston-moved sources are not hooked (no piston
+> hook is used; see Next slice)") — `machines` logic half; a push is removal+placement to
+> `block_changed`, so the slice may already work (evidence-only if so). Assertion: push a
+> powered source one cell along its beam axis with a piston; old line air, source at the new
+> cell still `powered=true` with a new beam; unpowered push builds none. Full text in
+> notes.md `## Next slice`.
+
+Licence gate MIT rank 0 exit 0; dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0. Merge state at the gate: PR 2489 merged (0.2.5 on `main`), PR **2502 OPEN carries
+0.2.6**. Resume-check: no piston work in flight; slice 7's green run 49724415543 stands on
+the unchanged 0.2.6 bytes.
+
+**Re-gate at `7ec3f5b` (per part):** upstream has no piston-specific code (behaviour only,
+from the clone): a vanilla push is a removal plus a placement, so `onRemove` clears at the
+old cell and neighbour updates regenerate at the new one. One geometry correction to the
+proposal, measured: pushing a *powered* source along its beam axis runs into its own beam
+cells, which ride the immovable bedrock template — that push is refused whole, upstream
+too. Sources ride the pushable stone template and carry no block entity, so no carry
+machinery is involved; the pin's `piston_post` hook exists as the fallback surface but was
+not needed: the pin fires `block_changed` for piston moves, and the port's existing
+clear/evaluate jobs (plus the slice-6 metal break on the clear) carry the whole move.
+**Verdict: already works on 0.2.6 bytes — evidence-only slice, no product change, no bump**
+(sha unchanged `ead302c4…edad45`, 88,040 B).
+
+### TDD / evidence run
+
+No code change, so no unit red: baseline **52 passed** quoted from slice 7 and intact.
+The probe is harness-only (phase T added to `tools/e2e.sh`): first attempts failed on
+harness geometry, each diagnosed from logs and kept in evidence — 49726281136 (vanilla
+quasi-connectivity quasi-powers the piston under a side-powered source, so the setup push
+fired early; restructured so the triggering redstone travels with the source),
+49729316712 (the refused-push leg's beam line collided with a leftover phase-O source at
+(24,100,24); moved to the unused z=25 row), 49730186608 (a phase-O dye-click flake on
+unchanged bytes; passed on re-run). Final: run **49731125462** (conclusion success):
+fmt/unit 52/clippy/native-build EXIT:0, e2e PASS EXIT:0, inverted SELFTEST EXIT:1.
+
+### In-game leg (phase T, quoted from run 49731125462 `e2e-human.log`)
+
+```
+push window: metal_break 9->10
+block 6,101,20: {..."laserbridges:laser_source_fullblock[color=0,face=wall,facing=east,powered=true]"}
+block 7,101,20: {..."laserbridges:laser_block_powered[color=0,face=wall,facing=east]"}
+old source cell after the push: {"block":"minecraft:air",...}   (piston retracted: its QC power left with the source)
+the powered source moved up one cell, still powered, beam rebuilt on the new line and cleared on the old
+old cell after the unpowered push: {"block":"minecraft:piston_head",...}
+the unpowered source moved east and built no beam
+refused push window: metal_break 11->11
+the powered along-axis push is refused whole: source and beam unmoved
+```
+
+`SELFTEST=8` flips the old-line expectation for a standalone inverted run; the hosted
+inverted leg (`SELFTEST=1`) fails at the phase-B beam assertion as before. Screenshot
+verdict (phase O frame, same run): read-opened — the large red laser plate fills the centre
+with the crosshair on it, agreeing with the 39,989 centre-crop red pixels; sha256
+`629ec160…a737`, PNG deleted locally after the verdict, manifest retained as text.
+
+### Package (unchanged 0.2.6)
+
+No product change: delivered `laserbridges.hmod` still **88,040 B**, SHA-256
+`ead302c40ed0bfff5f411043f99d4233ecc23b97504db41ceb7f1015f7edad45`, version inside `0.2.6`
+(re-measured at the gate; hosted `check`/`fits` re-quoted from the final run's ladder in the
+slice report). No changelog: evidence-only slices are not versions (2026-11-21 ruling).
+
+### Gaps after slice 8
+
+1. A colour change under a live beam strands the far cells (upstream's exact-state test, kept),
+   and a receiver facing a source latches (kept); a mid-game `max_length` shrink likewise
+   leaves cells beyond the new walk bound stranded (kept, slice 5). No unported family
+   remains from the jar inventory.
+
+Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 9 — pin-upgrade re-verification at the campaign pin (0.2.6 unchanged, 2026-12-16, pin `7ec3f5b`)
+
+**Gate** (`ports/_shared/evidence/laserbridges-reverify-gate/gate.log`): the notes tail
+`## Next slice` above was the scope; licence gate `laserbridges: MIT status=ported ->
+dispatchable` exit 0 (rank 0); dispatch gate `OURS on main: publish an Update, never an Add`
+exit 0; `precheck-mod.py` exit 3 (`already ported - not a new dispatch` + `work only
+continuation slices`), the expected continuation signal. Re-measured: manifest 0.2.6 at
+pin `7ec3f5b`/mixins `e59da90`; delivered package 88,040 B `ead302c4…edad45`, 84 entries,
+version inside 0.2.6, newer than every source. Merge state checked before any action: no
+open PR for laserbridges (`gh pr list --search` → `[]`); registry `main` head 0.2.6 (PR
+2502 merged) → next unused patch 0.2.7. Pin watch: `PIN MOVED: 1221 commit(s) ahead`
+(`7ec3f5b` → `4e51d283`), `PIN_CHECK_EXIT:2`; **stay at the campaign pin** — no repin audit
+for `4e51d283`, the SDK cache holds only adopted pins, and this slice depends on none of
+the new surface. Record the delta, do not chase it.
+
+**Hosted re-verification** (branch `test/github-actions-laserbridges` @
+`05ac4631427c91371e1700b8c2aed3326c887845`, run **49902538783**, conclusion **success**,
+29m53s): `ROUTE_DECISION backend=github kind=full` (GH core 91%; pipeline order GitHub →
+Cloudflare → CircleCI, Circle overflow only; no other backend tried). Ladder: `fmt.log`
+EXIT:0, `unit.log` EXIT:0 (`test result: ok. 52 passed`), `clippy.log` EXIT:0,
+`native-build.log` EXIT:0 (`native-7ec3f5b-95a4ffa4d031 built and selected`),
+`prepare.log` EXIT:0. E2E: `PASS` + `e2e-human.log` **EXIT:0**; inverted SELFTEST
+`e2e-selftest.log` **EXIT:1** (`FAIL: expected air at 10,100,0, got
+{…laser_block_powered…}`, the SELFTEST=1 phase-B flip).
+
+**Attempts kept in evidence (honest failures, no product change between them):**
+
+- run 49886365759 (branch `67f2342e`): `FAIL: the recipe check failed`; the harness helper
+  `tools/craft_recipes.py` was corrected and the next run crafted all 12 recipes.
+- run 49888893009 (branch `2263aa82`): `FAIL: replacing the source played no metal_break
+  (metal_break 6->6)` in phase R — the late-counted `heard` flake already recorded for
+  phase P (slice 7) and seen once in slice 7's run 49717495874 for this same window, which
+  passed on re-run. Re-run on the same harness bytes: green, phase R `6->7`.
+
+**In-game leg (quoted from run 49902538783 `e2e-human.log`):**
+
+```
+== R: removing a source plays metal_break, placing one plays none ==
+placement: metal_break 5->5
+removal: metal_break 5->6, off 43->44
+replacing the fence source with a bridge source: metal_break 6->7
+== S: an off-hand dye recolours, is consumed, and awards ITEM_USED ==
+offhand red dye before: 2 ... scoreboard before: none is set
+right-click on the source with stick main / red dye off: ... "block_before":"...[color=0]..." -> "block":{..."[color=14..."},"inventory_change":{"minecraft:red_dye":-1}
+offhand red dye after: 1
+scoreboard after: {"chat":["Player57787 has 1 [lbused]"],"ok":true}
+used:red_dye score 0 -> 1
+== T: a piston push moves a source and its beam follows ==
+push window: metal_break 7->8
+block 6,101,20: ...laser_source_fullblock[color=0,face=wall,facing=east,powered=true]
+block 7,101,20: ...laser_block_powered[...]   block 10,101,20: ...laser_block_powered[...]
+old source cell after the push: {"block":"minecraft:air",...}
+the powered source moved up one cell, still powered, beam rebuilt on the new line and cleared on the old
+the unpowered source moved east and built no beam
+refused push window: metal_break 9->9
+the powered along-axis push is refused whole: source and beam unmoved
+```
+
+Visual: screenshots read-open 1 frame(s), sha256 920654025a96b54fcf92cac928cc27dbbaf62aea48c0164698c398b1bebc9b71, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full); single backend: no other backend tried
+
+The frame (`dye-source.png`) was read-opened: the large red laser plate fills the centre
+with the crosshair on it, agreeing with the parsed 39,970 centre-crop red pixels. Manifest
+retained as text at `ports/_shared/evidence/laserbridges/shots-49902538783/shots-manifest.txt`;
+the PNG was deleted after the verdict.
+
+**Package (unchanged 0.2.6):** two bare `cargo horizon-mod build` runs were byte-identical
+(`cmp`), **88,040 B** SHA-256 `ead302c40ed0bfff5f411043f99d4233ecc23b97504db41ceb7f1015f7edad45`,
+84 entries, version inside 0.2.6, deployed at the port root; `cargo horizon-mod check`
+EXIT:0 and `fits --build 7ec3f5b` EXIT:0. Product bytes did not change at this pin → no
+bump (0.2.7 stays unused). No changelog: evidence-only slices are not versions (2026-11-21
+ruling).
+
+**Gaps after slice 9:** unchanged from slice 8 (the kept upstream behaviours), plus one
+harness observation: the phase-R replace window's `heard` count flaked twice across ~33
+runs today (both times green on re-run). No unported family remains.
+
+Skills: superpowers/using-superpowers, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 10 - phase-R heard-window hardening (0.2.6 unchanged, 2026-12-17, pin `7ec3f5b`)
+
+**Gate** (quoted verbatim from the 0.2.6 re-verification section's `## Next slice`):
+
+> - **Family:** heard-window hardening for phase R (the flake above), then the next pin's
+>   re-verification. Gap line: "the phase-R replace window's `heard` count flaked twice
+>   across ~33 runs today (both times green on re-run)".
+> - **Tier fit:** `machines` logic half, harness slice - phase P already took settle waits
+>   before its baselines for the same late-counted-sound class; phase R's baselines get the
+>   same treatment, no product change expected.
+> - **Concrete in-game assertion:** the three phase-R windows read the same deltas on three
+>   consecutive hosted runs (placement `-eq 0`, removal `-ge 1` with the clear generation's
+>   `off`, replace `-ge 1`) ...
+
+Gate log: `ports/_shared/evidence/laserbridges-reverify-gate/gate.log`. Licence gate
+`laserbridges: MIT  status=ported -> dispatchable` exit 0 (rank 0); dispatch gate `OURS on main:
+publish an Update, never an Add` exit 0; `precheck-mod.py` exit 3 (`already ported - not a new
+dispatch`, `work only continuation slices`) - the expected continuation signal. Merge state
+checked before any action: **no open PR** (`gh pr list --search laserbridges` -> `[]`); registry
+`main` head **0.2.6** (PR 2502 merged), so the next unused patch is 0.2.7. Pin watch:
+`PIN MOVED: 1294 commit(s) ahead` (`7ec3f5b` -> `dcb5252e`), `PIN_CHECK_EXIT:2`; **stay at the
+campaign pin** - no repin audit exists for the newer pin, and this slice depends on none of its
+surface. Brief gate `check-skills.py --brief var/migration/brief-slice-laserbridges-topup.md`
+PASS. (The brief file still carries the 0.2.6 re-verification shape; the dispatch's scope is
+this section's family, from the notes tail - the artefact text governs.)
+
+**Root cause read (before the fix).** `ctl status` `.heard` is a **client-side** count filled
+when a sound packet is processed (`Audio::record_heard` from `play_seeded`), not when the
+server plays it: the readout is asynchronous and can lag a window by tens of ticks. Phase P
+already measured that (its fixed 20-tick settle still let an `on` count bleed 19->20 into the
+next baseline, run 49915995516), and phase R had **no settle at all** - its windows took the
+baseline immediately and allowed only 40 polls for a rise. The observed failures are the same
+class on both sides of a window: `replacing ...: metal_break 6->6` (slice 9's flake) and
+`removal: metal_break 5->5, off 42->42` (this slice's first hosted run).
+
+**Harness change (`tools/e2e.sh` only - no product bytes).**
+
+- `settle_heard <id> [max]`: waits until a count has not moved for **10 consecutive 2-tick
+  reads** (capped at 120 ticks) before a phase-R baseline - phase P's settle made
+  condition-based, because the lateness has no fixed bound.
+- `wait_heard_rise` takes a budget; the phase-R windows use **160** ticks instead of 40.
+- the first phase-R source placement is **read back** (`expect_block`): `setblock` discards its
+  reply, and a silently failed placement makes the next clear an air->air no-op that loses
+  *both* sounds - exactly the 5->5-with-flat-`off` shape of run 49915995516. A harness ghost
+  now fails deterministically instead of masquerading as a sound flake.
+- a failed window prints the full `.heard` map for the next diagnosis.
+
+**Hosted runs** (author repo `AdLf0208/laser_bridges_and_doors_fabric_forge_neoforge`, branch
+`test/github-actions-laserbridges`; queue order GitHub -> Cloudflare -> CircleCI, GitHub
+default, Circle not tried): `ROUTE_DECISION backend=github kind=full` (GH core 88 %, then 97 %).
+
+- run **49915995516** (branch `848ef704`, the first harness, fixed settle only): **failure** -
+  `removal: metal_break 5->5, off 42->42`, `FAIL: removing the source played no metal_break`.
+  Kept as honest evidence: it is what moved the fix from a fixed wait to quiescence.
+- Re-prepared at branch **`69df8a58`** (same bytes for all three runs) and three consecutive
+  hosted runs, all **success**:
+  - run **49923769844**: `placement: metal_break 5->5`, `removal: metal_break 5->6, off
+    43->44`, `replacing the fence source with a bridge source: metal_break 6->7`
+  - run **49933684724**: `placement: metal_break 5->5`, `removal: metal_break 5->6, off
+    47->48`, `replacing ...: metal_break 6->7`
+  - run **49936184284**: `placement: metal_break 5->5`, `removal: metal_break 5->6, off
+    43->44`, `replacing ...: metal_break 6->7`
+
+  The metal windows are identical across the three runs; the `off` baseline differs run to run
+  as it always has (absolute history), and only its in-window delta is asserted. Each run:
+  ladder `fmt`/`unit` (**52 passed**)/`clippy`/`native-build` EXIT:0; `tools/e2e.sh` `PASS` +
+  `EXIT:0`; inverted `SELFTEST=1` leg `FAIL` + `EXIT:1`. Logs mirrored under
+  `ports/_shared/evidence/github-actions-probes/laserbridges/run-<id>/`; the final run's pair is
+  copied as `laserbridges-e2e/e2e-0.2.6-heardsettle{,-selftest}.log`.
+
+Phase S and T also re-ran green in each run (quoted in the slice report): the off-hand dye
+`color=14`, off hand 2->1, `used:red_dye score 0 -> 1`; the piston push `metal_break 7->8`, the
+source landing `powered=true` with the beam rebuilt, and the refused along-axis push
+`metal_break 9->9`.
+
+Visual: screenshots read-open 4 frame(s), sha256 24375b764e05, 834e9fcc3634, 1c7d36ad62db, 1cd29ae80738, verdict recorded, PNGs deleted
+
+Each exported phase-O frame (runs 49915995516, 49923769844, 49933684724, 49936184284) was
+read-opened: a large red colour-14 laser plate fills the centre with the crosshair on it, in
+The End - agreeing with the parsed centre-crop red-pixel assertions (39,970-39,989). No
+discrepancy between image and parsed count. Hashes kept as text in
+`ports/_shared/evidence/SCREENSHOT-HASHES.txt`; the PNGs were deleted.
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full); single backend: no other backend tried
+
+**Package (unchanged 0.2.6).** The delivered `laserbridges.hmod` stays at the port root:
+**88,040 B**, SHA-256 `ead302c40ed0bfff5f411043f99d4233ecc23b97504db41ceb7f1015f7edad45`,
+84 entries, version inside 0.2.6; `cargo horizon-mod check` EXIT:0 and `fits --build 7ec3f5b`
+EXIT:0. Two fresh builds were byte-identical **to each other** (`a92fb532...`) but differ from
+the delivered archive in exactly **one entry, `README.md`** - the slice-9 docs edit landed at
+23:43, after the 0.2.6 package was built at 23:35. A README-only delta is not product bytes, so
+there was **no bump** and no deploy over the published 0.2.6 record (the registry record pins
+`ead302c4...`); the next real version bump should deploy the rebuilt archive.
+
+**Coverage (parity rule).** The full e2e re-ran every carried family, phases A-T, with the same
+assertions; the coverage table of Slice 2/8 stands unchanged, with the phase-R row now
+`tested` on three identical consecutive hosted runs instead of `tested (evidence-only)`.
+
+**Gaps after slice 10:** unchanged from slice 8 (the kept upstream behaviours: mid-line colour
+change stranding, the receiver->source latch, the max_length shrink, piston/stat notes). No
+unported family remains. The next pin is unaudited.
+
+Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+- **Family:** the next pin's re-pin audit - `python3 ports/tools/check-pin-updates.py` measured
+  `PIN MOVED: 1294 commit(s) ahead` (`7ec3f5b` -> `dcb5252e`, 2026-12-17; the earlier reading was
+  `4e51d283`, 1,221 ahead). Gap line: "the next pin is unaudited".
+- **Tier fit:** re-pin slice (`machines` logic half, no family change): read the surface delta,
+  rule per item, and either adopt the pin with a full re-verification or record a stay-at-pin
+  ruling. Nothing in this port depends on the new surface as far as the 7ec3f5b audit showed.
+- **Concrete in-game assertion:** once an audit adopts a pin, re-cut the manifest and run the
+  full hosted e2e at it: `PASS` + `EXIT:0` with the inverted SELFTEST `EXIT:1`, and the phase-R
+  windows still reading `placement 5->5`, `removal 5->6`, `replacing 6->7` from the run's
+  `e2e-human.log` (their stability was the point of this slice).
+
