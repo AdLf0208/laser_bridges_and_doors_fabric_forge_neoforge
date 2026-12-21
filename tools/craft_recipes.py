@@ -176,18 +176,24 @@ def main() -> int:
         except SystemExit:
             pass
         wait(3)
-        run("setblock", x, y, z, "minecraft:air")
-        run("setblock", x, y, z, "minecraft:crafting_table")
+        # Keep every reply: when the table does not open, the failing command's own
+        # answer (not a guess) is what the log must carry.
+        replies = {}
+        replies["set_air"] = run("setblock", x, y, z, "minecraft:air")
+        replies["set_table"] = run("setblock", x, y, z, "minecraft:crafting_table")
         wait(2)
-        run("command", f"tp @s {float(x) - 0.5} {y} {float(z) + 0.5}")
+        replies["tp"] = run("command", f"tp @s {float(x) - 0.5} {y} {float(z) + 0.5}")
         wait(3)
         run("command", "clear @s")
         for item, count in recipe["ingredients"]:
             run("give", item, str(count))
         wait(3)
-        run("interact", x, y, z)
+        replies["interact"] = run("interact", x, y, z)
         wait(5)
-        open_slots = {s["slot"] for s in slots()}
+        screen = run("screen")
+        if "slots" not in screen:
+            raise SystemExit(f"no menu is open: {screen}; setup replies: {json.dumps(replies)}")
+        open_slots = {s["slot"] for s in screen["slots"]}
         missing = [slot for slot in (GRID[0], RESULT) if slot not in open_slots]
         if missing:
             raise SystemExit(f"FAIL: the crafting table did not open (missing slots {missing})")

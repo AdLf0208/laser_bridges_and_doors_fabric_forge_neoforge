@@ -12,7 +12,8 @@ derivatives; the approval is still required.
 - Implemented: the four sources, the two beams, redstone control, the beam geometry and its
   collision, the attached sources' sturdy-support requirement, and the two laser receivers (they
   power on the beam or a powered source in front, copy its colour, emit light only while powered
-  and give 15 to their neighbours). Dyeing, sounds and the config file are the recorded gaps — see
+  and give 15 to their neighbours). Sources and receivers take dye by hand or from a dispenser
+  facing them, tinted to the dye's colour. Sounds and the config file are the recorded gaps — see
   [notes.md](notes.md).
 - Behaviour analysis: [FINDINGS.md](FINDINGS.md). Jar provenance and the carry list:
   [`../_shared/carry-work/laserbridges/SOURCE.md`](../_shared/carry-work/laserbridges/SOURCE.md);
